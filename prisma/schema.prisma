@@ -1,0 +1,386 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// -------------------- ENUMS --------------------
+
+enum UserRole {
+  USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum BiteStatus {
+  DRAFT
+  PUBLISHED
+  FULL
+  CANCELLED
+  COMPLETED
+}
+
+enum JoinRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+  CANCELLED
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+}
+
+enum PaymentPurpose {
+  JOIN_FEE
+  HOSTING_FEE
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum PaymentProvider {
+  RAZORPAY
+}
+
+enum CapacityReservationStatus {
+  ACTIVE
+  CONVERTED
+  EXPIRED
+  RELEASED
+}
+
+enum NotificationType {
+  JOIN_REQUEST
+  REQUEST_APPROVED
+  REQUEST_REJECTED
+  BOOKING_CONFIRMED
+  BITE_CANCELLED
+  PAYMENT_SUCCESS
+  GENERAL
+}
+
+// -------------------- USER --------------------
+
+model User {
+  id           String  @id @default(cuid())
+  fullName     String
+  email        String  @unique
+  phone        String  @unique
+  passwordHash String?
+  tokenVersion Int     @default(0)
+  profileImage String?
+  bio          String?
+
+  role UserRole @default(USER)
+
+  // Verification
+  isEmailVerified Boolean   @default(false)
+  isPhoneVerified Boolean   @default(false)
+  ageVerifiedAt   DateTime?
+
+  // Test account management
+  isTestAccount Boolean   @default(false)
+  testAccountAt DateTime?
+  testAccountBy String?
+
+  // Account management
+  isActive         Boolean   @default(true)
+  suspendedAt      DateTime?
+  suspendedBy      String?
+  suspensionReason String?
+
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  hostedBites    Bite[]          @relation("BiteHost")
+  joinRequests   JoinRequest[]
+  bookings       Booking[]
+  payments       Payment[]
+  notifications  Notification[]
+  refreshTokens  RefreshToken[]
+  passwordResets PasswordReset[]
+
+  reviewsGiven    Review[] @relation("ReviewAuthor")
+  reviewsReceived Review[] @relation("ReviewSubject")
+
+  // Indexes
+  @@index([createdAt])
+  @@index([isTestAccount])
+  @@index([isActive])
+}
+
+// -------------------- BITES --------------------
+
+model Bite {
+  id          String @id @default(cuid())
+  title       String
+  description String
+  category    String
+
+  hostId String
+  host   User   @relation("BiteHost", fields: [hostId], references: [id], onDelete: Restrict)
+
+  countryCode String  @db.Char(2)
+  country     String
+  city        String
+  address     String?
+  venueName   String?
+
+  latitude  Decimal? @db.Decimal(10, 7)
+  longitude Decimal? @db.Decimal(10, 7)
+
+  startDate DateTime
+  endDate   DateTime
+
+  maxParticipants Int
+  status          BiteStatus @default(DRAFT)
+
+  coverImage   String?
+  requirements String?
+  isPublic     Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  joinRequests JoinRequest[]
+  bookings     Booking[]
+  payments     Payment[]
+  reviews      Review[]
+
+  capacityReservations CapacityReservation[]
+
+  @@index([hostId])
+  @@index([countryCode, city])
+  @@index([startDate])
+  @@index([status])
+  @@index([category])
+}
+
+// -------------------- JOIN REQUESTS --------------------
+
+model JoinRequest {
+  id String @id @default(cuid())
+
+  biteId String
+  userId String
+
+  bite Bite @relation(fields: [biteId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  introduction String?
+  guestCount   Int               @default(1)
+  status       JoinRequestStatus @default(PENDING)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  booking     Booking?
+  payments    Payment[]
+  reservation CapacityReservation?
+
+  @@unique([biteId, userId])
+  @@index([userId])
+  @@index([biteId, status])
+}
+
+// -------------------- CAPACITY RESERVATIONS --------------------
+
+model CapacityReservation {
+  id String @id @default(cuid())
+
+  biteId        String
+  joinRequestId String @unique
+
+  bite        Bite        @relation(fields: [biteId], references: [id], onDelete: Cascade)
+  joinRequest JoinRequest @relation(fields: [joinRequestId], references: [id], onDelete: Cascade)
+
+  guestCount Int
+  status     CapacityReservationStatus @default(ACTIVE)
+
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([biteId, status, expiresAt])
+}
+
+// -------------------- BOOKINGS --------------------
+
+model Booking {
+  id String @id @default(cuid())
+
+  biteId        String
+  userId        String
+  joinRequestId String @unique
+
+  bite        Bite        @relation(fields: [biteId], references: [id], onDelete: Restrict)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  joinRequest JoinRequest @relation(fields: [joinRequestId], references: [id], onDelete: Restrict)
+
+  guestCount Int           @default(1)
+  status     BookingStatus @default(CONFIRMED)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  payments Payment[]
+  reviews  Review[]
+
+  @@index([biteId, status])
+  @@index([userId])
+}
+
+// -------------------- COUNTRY-BASED PRICING --------------------
+
+model Pricing {
+  id String @id @default(cuid())
+
+  countryCode String @db.Char(2)
+  currency    String @db.Char(3)
+
+  purpose PaymentPurpose
+  amount  Int
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([countryCode, purpose])
+  @@index([currency])
+  @@index([isActive])
+}
+
+// -------------------- PAYMENTS --------------------
+
+model Payment {
+  id String @id @default(cuid())
+
+  userId        String
+  biteId        String?
+  joinRequestId String?
+  bookingId     String?
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  bite        Bite?        @relation(fields: [biteId], references: [id], onDelete: SetNull)
+  joinRequest JoinRequest? @relation(fields: [joinRequestId], references: [id], onDelete: SetNull)
+  booking     Booking?     @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+
+  purpose  PaymentPurpose
+  provider PaymentProvider @default(RAZORPAY)
+  status   PaymentStatus   @default(PENDING)
+
+  amount   Int
+  currency String @db.Char(3)
+
+  gatewayOrderId   String? @unique
+  gatewayPaymentId String? @unique
+  gatewaySignature String?
+
+  paidAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([userId, status])
+  @@index([purpose])
+  @@index([joinRequestId])
+  @@index([bookingId])
+}
+
+// -------------------- NOTIFICATIONS --------------------
+
+model Notification {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type    NotificationType
+  title   String
+  message String
+  data    Json?
+  isRead  Boolean          @default(false)
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, isRead, createdAt])
+}
+
+// -------------------- REVIEWS --------------------
+
+model Review {
+  id String @id @default(cuid())
+
+  biteId    String
+  bookingId String
+  authorId  String
+  subjectId String
+
+  bite    Bite    @relation(fields: [biteId], references: [id], onDelete: Cascade)
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  author  User @relation("ReviewAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  subject User @relation("ReviewSubject", fields: [subjectId], references: [id], onDelete: Cascade)
+
+  rating  Int
+  comment String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([bookingId, authorId])
+  @@index([subjectId])
+}
+
+// -------------------- REFRESH TOKEN --------------------
+
+model RefreshToken {
+  id            String    @id @default(cuid())
+  userId        String
+  tokenHash     String    @unique
+  tokenFamilyId String
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  replacedById  String?   @unique
+  createdAt     DateTime  @default(now())
+
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  replacedBy RefreshToken? @relation("TokenRotation", fields: [replacedById], references: [id])
+  replaces   RefreshToken? @relation("TokenRotation")
+
+  @@index([userId])
+  @@index([tokenFamilyId])
+  @@index([expiresAt])
+}
+
+model PasswordReset {
+  id                  String    @id @default(cuid())
+  userId              String
+  otpHash             String
+  resetTokenHash      String?   @unique
+  expiresAt           DateTime
+  resetTokenExpiresAt DateTime?
+  attempts            Int       @default(0)
+  lastSentAt          DateTime  @default(now())
+  verifiedAt          DateTime?
+  consumedAt          DateTime?
+  createdAt           DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
