@@ -1,5 +1,6 @@
 
-import { Injectable } from '@nestjs/common';
+import { Injectable, BadRequestException, } from '@nestjs/common';
+import { COUNTRY_CURRENCY } from '../common/constants/country-currency.js';
 
 import {
   Prisma,
@@ -24,7 +25,7 @@ type CreateBiteInput = CreateBiteDto & {
 export class BitesRepository {
   constructor(
     private readonly prisma: PrismaService,
-  ) {}
+  ) { }
 
   // =====================================================
   // SHARED - BITE FILTERS
@@ -66,15 +67,15 @@ export class BitesRepository {
 
       ...(startDate || endDate
         ? {
-            startDate: {
-              ...(startDate && {
-                gte: new Date(startDate),
-              }),
-              ...(endDate && {
-                lte: new Date(endDate),
-              }),
-            },
-          }
+          startDate: {
+            ...(startDate && {
+              gte: new Date(startDate),
+            }),
+            ...(endDate && {
+              lte: new Date(endDate),
+            }),
+          },
+        }
         : {}),
 
       ...(search && {
@@ -135,6 +136,12 @@ export class BitesRepository {
         filters,
         {
           isPublic: true,
+          deletedAt: null,
+
+          endDate: {
+            gt: new Date(),
+          },
+
 
           status: {
             in: [
@@ -223,6 +230,11 @@ export class BitesRepository {
         id,
 
         isPublic: true,
+        deletedAt: null,
+
+        endDate: {
+          gt: new Date(),
+        },
 
         status: {
           in: [
@@ -268,7 +280,12 @@ export class BitesRepository {
       sortOrder = 'desc',
     } = query;
 
-    const where = this.buildWhere(query);
+    const where: Prisma.BiteWhereInput = {
+      AND: [
+        this.buildWhere(query),
+        { deletedAt: null },
+      ],
+    };
 
     const allowedSortFields = [
       'createdAt',
@@ -337,6 +354,86 @@ export class BitesRepository {
   }
 
   // =====================================================
+  // ADMIN - LIST DELETED BITES (TRASH)
+  // =====================================================
+
+  async findDeletedBites(query: GetBitesDto) {
+    const {
+      page = 1,
+      limit = 10,
+      sortBy = 'createdAt',
+      sortOrder = 'desc',
+    } = query;
+
+    const where: Prisma.BiteWhereInput = {
+      AND: [
+        this.buildWhere(query),
+        { deletedAt: { not: null } },
+      ],
+    };
+
+    const allowedSortFields = [
+      'createdAt',
+      'updatedAt',
+      'startDate',
+      'endDate',
+      'title',
+      'deletedAt',
+    ];
+
+    const safeSortBy = allowedSortFields.includes(sortBy)
+      ? sortBy
+      : 'deletedAt';
+
+    const safeSortOrder = sortOrder === 'asc' ? 'asc' : 'desc';
+
+    const [data, total] = await Promise.all([
+      this.prisma.bite.findMany({
+        where,
+        include: {
+          host: {
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              profileImage: true,
+              isActive: true,
+            },
+          },
+          _count: {
+            select: {
+              joinRequests: true,
+              bookings: true,
+              payments: true,
+              reviews: true,
+              capacityReservations: true,
+            },
+          },
+        },
+        orderBy: {
+          [safeSortBy]: safeSortOrder,
+        },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.bite.count({ where }),
+    ]);
+
+    return {
+      data,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+        hasNextPage: page * limit < total,
+        hasPreviousPage: page > 1,
+      },
+    };
+  }
+
+  // =====================================================
   // ADMIN - BITE DETAILS
   // =====================================================
 
@@ -376,37 +473,52 @@ export class BitesRepository {
   // CREATE BITE
   // =====================================================
 
- 
-async create(data: CreateBiteInput) {
-  return this.prisma.bite.create({
-    data: {
-      ...data,
 
-      startDate: new Date(data.startDate),
-      endDate: new Date(data.endDate),
 
-      latitude:
-        data.latitude !== undefined
-          ? new Prisma.Decimal(data.latitude)
-          : undefined,
+  async create(data: CreateBiteInput) {
+    const countryCode = data.countryCode.trim().toUpperCase();
 
-      longitude:
-        data.longitude !== undefined
-          ? new Prisma.Decimal(data.longitude)
-          : undefined,
-    },
+    const currency = COUNTRY_CURRENCY[countryCode];
 
-    include: {
-      host: {
-        select: {
-          id: true,
-          fullName: true,
-          email: true,
+    if (!currency) {
+      throw new BadRequestException(
+        `Currency is not configured for country: ${countryCode}`,
+      );
+    }
+
+    return this.prisma.bite.create({
+      data: {
+        ...data,
+
+        countryCode,
+        currency,
+
+        startDate: new Date(data.startDate),
+        endDate: new Date(data.endDate),
+
+        latitude:
+          data.latitude !== undefined
+            ? new Prisma.Decimal(data.latitude)
+            : undefined,
+
+        longitude:
+          data.longitude !== undefined
+            ? new Prisma.Decimal(data.longitude)
+            : undefined,
+      },
+
+      include: {
+        host: {
+          select: {
+            id: true,
+            fullName: true,
+            email: true,
+          },
         },
       },
-    },
-  });
-}
+    });
+  }
+
 
 
   // =====================================================
@@ -701,132 +813,298 @@ async create(data: CreateBiteInput) {
     });
   }
   // =====================================================
-// USER - CREATE CONFIRMED BOOKING
-// =====================================================
+  // USER - CREATE CONFIRMED BOOKING
+  // =====================================================
 
-async createBooking(
-  biteId: string,
-  userId: string,
-  guestCount: number,
-) {
-  return this.prisma.$transaction(
-    async (tx) => {
-      const bite = await tx.bite.findUnique({
-        where: { id: biteId },
-        include: {
-          host: {
-            select: {
-              id: true,
-              isActive: true,
-            },
-          },
-        },
-      });
-
-      if (!bite || !bite.isPublic) {
-        throw new Error('BITE_NOT_FOUND');
-      }
-
-      if (!bite.host.isActive) {
-        throw new Error('HOST_INACTIVE');
-      }
-
-      if (bite.hostId === userId) {
-        throw new Error('HOST_CANNOT_BOOK_OWN_BITE');
-      }
-
-      if (bite.status !== BiteStatus.PUBLISHED) {
-        throw new Error('BITE_NOT_AVAILABLE');
-      }
-
-      if (bite.startDate <= new Date()) {
-        throw new Error('BITE_ALREADY_STARTED');
-      }
-
-      const existingRequest = await tx.joinRequest.findUnique({
-        where: {
-          biteId_userId: {
-            biteId,
-            userId,
-          },
-        },
-      });
-
-      if (existingRequest) {
-        throw new Error('ALREADY_BOOKED');
-      }
-
-      const participants = await tx.booking.aggregate({
-        where: {
-          biteId,
-          status: 'CONFIRMED',
-        },
-        _sum: {
-          guestCount: true,
-        },
-      });
-
-      const bookedGuests = participants._sum.guestCount ?? 0;
-      const availableSlots = bite.maxParticipants - bookedGuests;
-
-      if (guestCount > availableSlots) {
-        throw new Error('INSUFFICIENT_CAPACITY');
-      }
-
-      // Create an internally approved JoinRequest because
-      // Booking.joinRequestId is required by the current schema.
-      const joinRequest = await tx.joinRequest.create({
-        data: {
-          biteId,
-          userId,
-          guestCount,
-          status: 'APPROVED',
-        },
-      });
-
-      const booking = await tx.booking.create({
-        data: {
-          biteId,
-          userId,
-          joinRequestId: joinRequest.id,
-          guestCount,
-          status: 'CONFIRMED',
-        },
-        include: {
-          bite: {
-            select: {
-              id: true,
-              title: true,
-              startDate: true,
-              endDate: true,
-              city: true,
-              venueName: true,
-            },
-          },
-          user: {
-            select: {
-              id: true,
-              fullName: true,
-              email: true,
-            },
-          },
-        },
-      });
-
-      if (bookedGuests + guestCount === bite.maxParticipants) {
-        await tx.bite.update({
+  async createBooking(
+    biteId: string,
+    userId: string,
+    guestCount: number,
+  ) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const bite = await tx.bite.findUnique({
           where: { id: biteId },
-          data: {
-            status: BiteStatus.FULL,
+          include: {
+            host: {
+              select: {
+                id: true,
+                isActive: true,
+              },
+            },
           },
         });
+
+        if (!bite || !bite.isPublic || bite.deletedAt !== null) {
+          throw new Error('BITE_NOT_FOUND');
+        }
+
+        if (!bite.host.isActive) {
+          throw new Error('HOST_INACTIVE');
+        }
+
+        if (bite.hostId === userId) {
+          throw new Error('HOST_CANNOT_BOOK_OWN_BITE');
+        }
+
+        if (bite.status !== BiteStatus.PUBLISHED) {
+          throw new Error('BITE_NOT_AVAILABLE');
+        }
+
+        const now = new Date();
+
+        if (bite.startDate <= now) {
+          throw new Error('BITE_ALREADY_STARTED');
+        }
+
+        if (bite.endDate <= now) {
+          throw new Error('BITE_ALREADY_ENDED');
+        }
+
+
+
+
+        const existingRequest = await tx.joinRequest.findUnique({
+          where: {
+            biteId_userId: {
+              biteId,
+              userId,
+            },
+          },
+        });
+
+        if (existingRequest) {
+          throw new Error('ALREADY_BOOKED');
+        }
+
+        const participants = await tx.booking.aggregate({
+          where: {
+            biteId,
+            status: 'CONFIRMED',
+          },
+          _sum: {
+            guestCount: true,
+          },
+        });
+
+        const bookedGuests = participants._sum.guestCount ?? 0;
+        const availableSlots = bite.maxParticipants - bookedGuests;
+
+        if (guestCount > availableSlots) {
+          throw new Error('INSUFFICIENT_CAPACITY');
+        }
+
+        // Create an internally approved JoinRequest because
+        // Booking.joinRequestId is required by the current schema.
+        const joinRequest = await tx.joinRequest.create({
+          data: {
+            biteId,
+            userId,
+            guestCount,
+            status: 'APPROVED',
+          },
+        });
+
+        const booking = await tx.booking.create({
+          data: {
+            biteId,
+            userId,
+            joinRequestId: joinRequest.id,
+            guestCount,
+            status: 'CONFIRMED',
+          },
+          include: {
+            bite: {
+              select: {
+                id: true,
+                title: true,
+                startDate: true,
+                endDate: true,
+                city: true,
+                venueName: true,
+              },
+            },
+            user: {
+              select: {
+                id: true,
+                fullName: true,
+                email: true,
+              },
+            },
+          },
+        });
+
+        if (bookedGuests + guestCount === bite.maxParticipants) {
+          await tx.bite.update({
+            where: { id: biteId },
+            data: {
+              status: BiteStatus.FULL,
+            },
+          });
+        }
+
+        return booking;
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      },
+    );
+  }
+
+  // =====================================================
+  // SUPER ADMIN - FIND BITE FOR DELETION
+  // =====================================================
+
+  async findBiteForDeletion(id: string) {
+    return this.prisma.bite.findUnique({
+      where: { id },
+      include: {
+        _count: {
+          select: {
+            bookings: true,
+            joinRequests: true,
+            payments: true,
+            reviews: true,
+            capacityReservations: true,
+          },
+        },
+      },
+    });
+  }
+
+  async softDeleteBite(biteId: string, adminId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const bite = await tx.bite.findUnique({
+        where: { id: biteId },
+        select: {
+          id: true,
+          deletedAt: true,
+        },
+      });
+
+      if (!bite || bite.deletedAt) {
+        return null;
       }
 
-      return booking;
-    },
-    {
-      isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-    },
-  );
-}
+      // Soft-delete only. Preserve bookings, join requests, payments,
+      // reviews, capacity reservations, and all other related records.
+      const result = await tx.bite.updateMany({
+        where: {
+          id: biteId,
+          deletedAt: null,
+        },
+        data: {
+          deletedAt: new Date(),
+          deletedById: adminId,
+          isPublic: false,
+        },
+      });
+
+      if (result.count === 0) {
+        return null;
+      }
+
+      return tx.bite.findUnique({
+        where: { id: biteId },
+      });
+    });
+  }
+
+
+  // =====================================================
+  // HOST - ATOMIC SOFT DELETE OWN BITE
+  // =====================================================
+
+  async softDeleteOwnBite(biteId: string, hostId: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const bite = await tx.bite.findFirst({
+          where: {
+            id: biteId,
+            hostId,
+            deletedAt: null,
+          },
+          select: {
+            id: true,
+            hostId: true,
+            deletedAt: true,
+          },
+        });
+
+        // Bite does not exist, is already deleted,
+        // or does not belong to this host.
+        if (!bite) {
+          return null;
+        }
+
+        // Check confirmed bookings inside the deletion transaction.
+        const confirmedBookings = await tx.booking.count({
+          where: {
+            biteId,
+            status: 'CONFIRMED',
+          },
+        });
+
+        if (confirmedBookings > 0) {
+          throw new BadRequestException(
+            'This Bite cannot be deleted because it has confirmed bookings.',
+          );
+        }
+
+        const result = await tx.bite.updateMany({
+          where: {
+            id: biteId,
+            hostId,
+            deletedAt: null,
+          },
+          data: {
+            deletedAt: new Date(),
+            deletedById: hostId,
+            isPublic: false,
+          },
+        });
+
+        if (result.count === 0) {
+          return null;
+        }
+
+        // Preserve all associated records and history.
+        return tx.bite.findUnique({
+          where: { id: biteId },
+        });
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      },
+    );
+  }
+
+  // =====================================================
+  // SYSTEM - EXPIRE BITES
+  // =====================================================
+
+  async expireBites() {
+    return this.prisma.bite.updateMany({
+      where: {
+        endDate: {
+          lte: new Date(),
+        },
+
+        status: {
+          in: [
+            BiteStatus.PUBLISHED,
+            BiteStatus.FULL,
+          ],
+        },
+
+        deletedAt: null,
+      },
+
+      data: {
+        status: BiteStatus.COMPLETED,
+        isPublic: false,
+      },
+    });
+  }
+
 }

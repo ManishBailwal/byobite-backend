@@ -1,3 +1,4 @@
+
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
@@ -10,6 +11,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { UsersModule } from '../users/users.module.js';
 import { EmailModule } from '../email/email.module.js';
 import { RolesGuard } from './guards/roles.guard.js';
+import { LogsModule } from '../logs/logs.module.js';
 
 @Module({
   imports: [
@@ -17,6 +19,7 @@ import { RolesGuard } from './guards/roles.guard.js';
     PassportModule,
     JwtModule.register({}),
     EmailModule,
+    LogsModule,
   ],
   controllers: [AuthController],
   providers: [
@@ -24,7 +27,7 @@ import { RolesGuard } from './guards/roles.guard.js';
     AuthRepository,
     JwtStrategy,
     JwtAuthGuard,
-    RolesGuard
+    RolesGuard,
   ],
   exports: [AuthService, JwtAuthGuard, RolesGuard],
 })

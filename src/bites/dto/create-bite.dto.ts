@@ -73,6 +73,15 @@ export class CreateBiteDto {
   @Min(1)
   maxParticipants: number;
 
+  // Price per guest in the smallest currency unit.
+  // Example: ₹499 = 49900 paise.
+  // 0 means the Bite is free.
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(Number.MAX_SAFE_INTEGER)
+  price: number;
+
   @IsOptional()
   @IsUrl()
   coverImage?: string;

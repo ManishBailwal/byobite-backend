@@ -1,5 +1,10 @@
+
 import { PartialType } from '@nestjs/mapped-types';
-import { IsOptional, IsString, IsNotEmpty } from 'class-validator';
+import {
+  IsOptional,
+  IsString,
+  IsNotEmpty,
+} from 'class-validator';
 
 import { CreateBiteDto } from './create-bite.dto.js';
 

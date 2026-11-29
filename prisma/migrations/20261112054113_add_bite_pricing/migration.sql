@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "Bite" ADD COLUMN     "currency" CHAR(3) NOT NULL DEFAULT 'INR',
+ADD COLUMN     "price" INTEGER NOT NULL DEFAULT 0;

@@ -21,6 +21,8 @@ import { BadRequestException } from '@nestjs/common';
 
 import { VerifyResetOtpDto } from './dto/verify-reset-otp.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
+import { UserActivityLogsService } from '../logs/user-activity-logs/user-activity-logs.service.js';
+import { UserActivityAction } from '../generated/prisma/client.js';
 
 
 
@@ -34,11 +36,12 @@ import { EmailService } from '../email/email.service.js';
 
 @Injectable()
 export class AuthService {
-  constructor(
+ constructor(
   private readonly jwtService: JwtService,
   private readonly usersService: UsersService,
   private readonly authRepository: AuthRepository,
   private readonly emailService: EmailService,
+  private readonly userActivityLogsService: UserActivityLogsService,
 ) {}
 
   private hashToken(token: string) {
@@ -109,18 +112,29 @@ private async createAccessToken(user: {
 
   // -------------------- SIGNUP --------------------
 
-  async signup(dto: SignupDto) {
-    const passwordHash = await bcrypt.hash(dto.password, 12);
+ async signup(dto: SignupDto) {
+  const passwordHash = await bcrypt.hash(dto.password, 12);
 
-    const user = await this.usersService.createUser({
-      fullName: dto.fullName,
-      email: dto.email,
-      phone: dto.phone,
-      passwordHash,
-    });
+  const user = await this.usersService.createUser({
+    fullName: dto.fullName,
+    email: dto.email,
+    phone: dto.phone,
+    passwordHash,
+  });
 
-    return this.issueTokens(user);
-  }
+  const tokens = await this.issueTokens(user);
+
+  await this.userActivityLogsService.createLog({
+    actorId: user.id,
+    actorRole: user.role,
+    action: UserActivityAction.CREATE,
+    entityType: 'User',
+    entityId: user.id,
+    description: 'User account created',
+  });
+
+  return tokens;
+}
 
   // -------------------- LOGIN --------------------
 
@@ -128,7 +142,6 @@ private async createAccessToken(user: {
 async login(dto: LoginDto) {
   const user = await this.authRepository.findUserByEmail(dto.email);
 
-  // Use the same response for invalid credentials and suspended accounts.
   if (!user || !user.passwordHash || !user.isActive) {
     throw new UnauthorizedException('Invalid email or password');
   }
@@ -142,7 +155,14 @@ async login(dto: LoginDto) {
     throw new UnauthorizedException('Invalid email or password');
   }
 
-  return this.issueTokens(user);
+  const tokens = await this.issueTokens(user);
+
+  await this.userActivityLogsService.logLogin(
+    user.id,
+    user.role,
+  );
+
+  return tokens;
 }
 
 
@@ -222,15 +242,32 @@ if (!account || !account.isActive) {
 
   // -------------------- LOGOUT --------------------
 
-  async logout(refreshToken: string) {
-    await this.authRepository.revokeRefreshToken(
-      this.hashToken(refreshToken),
-    );
 
-    return {
-      message: 'Logged out successfully',
-    };
+async logout(refreshToken: string) {
+  const tokenHash = this.hashToken(refreshToken);
+
+  // Find the session before revoking it.
+  const session = await this.authRepository.findRefreshToken(tokenHash);
+
+  const result = await this.authRepository.revokeRefreshToken(tokenHash);
+
+  // Record logout only when an active session was successfully revoked.
+  if (session && result.count === 1) {
+    const user = await this.authRepository.findUserById(session.userId);
+
+    if (user) {
+      await this.userActivityLogsService.logLogout(
+        user.id,
+        user.role,
+      );
+    }
   }
+
+  return {
+    message: 'Logged out successfully',
+  };
+}
+
 
   // -------------------- FORGOT PASSWORD --------------------
 

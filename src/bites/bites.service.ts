@@ -3,6 +3,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 
@@ -13,6 +14,7 @@ import { UpdateBiteDto } from './dto/update-bite.dto.js';
 
 import { BiteStatus } from '../generated/prisma/client.js';
 import { EmailService } from '../email/email.service.js';
+import { UserActivityLogsService } from '../logs/user-activity-logs/user-activity-logs.service.js';
 
 @Injectable()
 export class BitesService {
@@ -21,6 +23,7 @@ export class BitesService {
   constructor(
     private readonly bitesRepository: BitesRepository,
     private readonly emailService: EmailService,
+    private readonly userActivityLogsService: UserActivityLogsService,
   ) {}
 
   // =====================================================
@@ -52,6 +55,14 @@ export class BitesService {
   async findAll(query: GetBitesDto) {
     return this.bitesRepository.findAll(query);
   }
+
+  // =====================================================
+// ADMIN - VIEW DELETED BITES (TRASH)
+// =====================================================
+
+async findDeletedBites(query: GetBitesDto) {
+  return this.bitesRepository.findDeletedBites(query);
+}
 
   // =====================================================
   // ADMIN - STATISTICS
@@ -94,7 +105,6 @@ export class BitesService {
       );
     }
 
-    // Host ID is supplied by the authenticated controller.
     const host = await this.bitesRepository.findHost(hostId);
 
     if (!host) {
@@ -123,12 +133,28 @@ export class BitesService {
       );
     }
 
-    return this.bitesRepository.create({
+    const bite = await this.bitesRepository.create({
       ...data,
       hostId,
       status: BiteStatus.PUBLISHED,
       isPublic: true,
     });
+
+    await this.userActivityLogsService.logCreate(
+      hostId,
+      host.role,
+      'BITE',
+      bite.id,
+      `Created a new Bite: ${bite.title}`,
+      {
+        title: bite.title,
+        status: bite.status,
+        maxParticipants: bite.maxParticipants,
+        city: bite.city,
+      },
+    );
+
+    return bite;
   }
 
   // =====================================================
@@ -137,6 +163,12 @@ export class BitesService {
 
   async update(id: string, data: UpdateBiteDto) {
     const existing = await this.findById(id);
+
+    if (existing.deletedAt) {
+      throw new BadRequestException(
+        'A deleted Bite cannot be updated',
+      );
+    }
 
     if (data.startDate || data.endDate) {
       this.validateDates(
@@ -177,6 +209,12 @@ export class BitesService {
 
   async updateStatus(id: string, status: BiteStatus) {
     const bite = await this.findById(id);
+
+    if (bite.deletedAt) {
+      throw new BadRequestException(
+        'A deleted Bite status cannot be changed',
+      );
+    }
 
     if (bite.status === BiteStatus.CANCELLED) {
       throw new BadRequestException(
@@ -271,7 +309,6 @@ export class BitesService {
       );
     }
 
-    // Create the booking and commit the database transaction first.
     const booking = await this.bitesRepository.createBooking(
       biteId,
       userId,
@@ -310,7 +347,175 @@ export class BitesService {
       );
     }
 
-    // Return the original booking response to the frontend.
     return booking;
   }
+
+  // =====================================================
+  // HOST - DELETE OWN BITE
+  // =====================================================
+
+  async deleteOwnBite(biteId: string, hostId: string) {
+  const [bite, host] = await Promise.all([
+    this.bitesRepository.findById(biteId),
+    this.bitesRepository.findHost(hostId),
+  ]);
+
+  if (!bite || bite.deletedAt) {
+    throw new NotFoundException('Bite not found');
+  }
+
+  if (!host || !host.isActive || host.role !== 'USER') {
+    throw new BadRequestException(
+      'Only active user accounts can delete their own Bites',
+    );
+  }
+
+  if (bite.hostId !== hostId) {
+    throw new BadRequestException(
+      'You can only delete a Bite that you host',
+    );
+  }
+
+  let deletedBite;
+
+  try {
+    // The confirmed-booking check and soft deletion happen
+    // together inside the repository transaction.
+    deletedBite = await this.bitesRepository.softDeleteOwnBite(
+      biteId,
+      hostId,
+    );
+  } catch (error) {
+    // Handle PostgreSQL/Prisma Serializable transaction conflicts.
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'P2034'
+    ) {
+      throw new ConflictException(
+        'The Bite changed while deletion was being processed. Please try again.',
+      );
+    }
+
+    throw error;
+  }
+
+  if (!deletedBite) {
+    throw new NotFoundException(
+      'Bite not found or already deleted',
+    );
+  }
+
+  await this.userActivityLogsService.logDelete(
+    hostId,
+    host.role,
+    'BITE',
+    deletedBite.id,
+    `Host deleted Bite: ${bite.title}`,
+    {
+      title: bite.title,
+      status: bite.status,
+      isPublic: bite.isPublic,
+      hostId: bite.hostId,
+      maxParticipants: bite.maxParticipants,
+      city: bite.city,
+      startDate: bite.startDate.toISOString(),
+      endDate: bite.endDate.toISOString(),
+    },
+  );
+
+  this.logger.log(
+    `Bite ${deletedBite.id} deleted by host ${hostId}`,
+  );
+
+  return {
+    success: true,
+    message: 'Bite moved to Trash successfully',
+    biteId: deletedBite.id,
+  };
+}
+
+  // =====================================================
+  // SUPER ADMIN - DELETE BITE
+  // =====================================================
+
+  async deleteBite(biteId: string, adminId: string) {
+    const [bite, admin] = await Promise.all([
+      this.bitesRepository.findById(biteId),
+      this.bitesRepository.findHost(adminId),
+    ]);
+
+    if (!bite) {
+      throw new NotFoundException('Bite not found');
+    }
+
+    if (!admin || !admin.isActive || admin.role !== 'SUPER_ADMIN') {
+      throw new BadRequestException(
+        'Only an active Super Admin can delete a Bite',
+      );
+    }
+
+    if (bite.deletedAt) {
+      throw new NotFoundException(
+        'Bite not found or already deleted',
+      );
+    }
+
+    // Admin deletion preserves confirmed bookings and all related history.
+    const deletedBite = await this.bitesRepository.softDeleteBite(
+      biteId,
+      adminId,
+    );
+
+    if (!deletedBite) {
+      throw new NotFoundException(
+        'Bite not found or already deleted',
+      );
+    }
+
+    await this.userActivityLogsService.logDelete(
+      adminId,
+      admin.role,
+      'BITE',
+      deletedBite.id,
+      `Super Admin deleted Bite: ${bite.title}`,
+      {
+        title: bite.title,
+        status: bite.status,
+        isPublic: bite.isPublic,
+        hostId: bite.hostId,
+        maxParticipants: bite.maxParticipants,
+        city: bite.city,
+        startDate: bite.startDate.toISOString(),
+        endDate: bite.endDate.toISOString(),
+      },
+    );
+
+    this.logger.log(
+      `Bite ${deletedBite.id} deleted by Super Admin ${adminId}`,
+    );
+
+    return {
+      success: true,
+      message: 'Bite moved to Trash successfully',
+      biteId: deletedBite.id,
+    };
+  }
+
+  // =====================================================
+// SYSTEM - EXPIRE BITES
+// =====================================================
+
+async expireBites() {
+  const result = await this.bitesRepository.expireBites();
+
+  if (result.count > 0) {
+    this.logger.log(
+      `Automatically completed ${result.count} expired Bite(s).`,
+    );
+  }
+
+  return result.count;
+}
 }

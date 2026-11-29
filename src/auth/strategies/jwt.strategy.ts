@@ -11,6 +11,7 @@ interface JwtPayload {
   tokenVersion: number;
 }
 
+
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(private readonly authRepository: AuthRepository) {

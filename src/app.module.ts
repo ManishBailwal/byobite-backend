@@ -6,6 +6,7 @@ import {
   ThrottlerGuard,
 } from '@nestjs/throttler';
 import { createObserveModule } from '@nestjs/observe';
+import { ScheduleModule } from '@nestjs/schedule';
 
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
@@ -15,12 +16,16 @@ import { AuthModule } from './auth/auth.module.js';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard.js';
 import { AdminModule } from './admin/admin.module.js';
 import { BitesModule } from './bites/bites.module.js';
+import { PaymentsModule } from './payments/payments.module.js';
+import { LogsModule } from './logs/logs.module.js';
+import { RedisModule } from './redis/redis.module.js';
 
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
 @Module({
   imports: [
+    ScheduleModule.forRoot(),
     ObserveModule.forRoot({
       appKey: process.env.OBSERVE_APP_KEY ?? 'YOUR_APP_KEY',
       appSecret: process.env.OBSERVE_APP_SECRET ?? 'YOUR_APP_SECRET',
@@ -75,8 +80,10 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     PrismaModule,
     AuthModule,
     AdminModule,
-    BitesModule
-      
+    BitesModule,
+     PaymentsModule,
+     LogsModule,
+      RedisModule,
 
   ],
 

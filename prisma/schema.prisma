@@ -71,6 +71,32 @@ enum NotificationType {
   GENERAL
 }
 
+// -------------------- LOGGING ENUMS --------------------
+
+enum SystemLogLevel {
+  DEBUG
+  INFO
+  WARN
+  ERROR
+  FATAL
+}
+
+enum UserActivityAction {
+  LOGIN
+  LOGOUT
+  CREATE
+  UPDATE
+  DELETE
+  VIEW
+  APPROVE
+  REJECT
+  SUSPEND
+  ACTIVATE
+  DEACTIVATE
+  PAYMENT
+  OTHER
+}
+
 // -------------------- USER --------------------
 
 model User {
@@ -117,6 +143,8 @@ model User {
   reviewsGiven    Review[] @relation("ReviewAuthor")
   reviewsReceived Review[] @relation("ReviewSubject")
 
+  activityLogs UserActivityLog[]
+
   // Indexes
   @@index([createdAt])
   @@index([isTestAccount])
@@ -146,6 +174,9 @@ model Bite {
   startDate DateTime
   endDate   DateTime
 
+  price    Int    @default(0)
+  currency String @default("INR") @db.Char(3)
+
   maxParticipants Int
   status          BiteStatus @default(DRAFT)
 
@@ -160,6 +191,10 @@ model Bite {
   bookings     Booking[]
   payments     Payment[]
   reviews      Review[]
+
+    // Soft deletion
+  deletedAt   DateTime?
+  deletedById String?
 
   capacityReservations CapacityReservation[]
 
@@ -383,4 +418,85 @@ model PasswordReset {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+// -------------------- SYSTEM LOGS --------------------
+
+model SystemLog {
+  id String @id @default(cuid())
+
+  level   SystemLogLevel
+  module  String
+  action  String
+  message String
+
+  // Error details
+  stack String? @db.Text
+
+  // Request information
+  requestId  String?
+  method     String?
+  path       String?
+  statusCode Int?
+  durationMs Int?
+
+  // Actor information (snapshot)
+  userId   String?
+  userRole UserRole?
+
+  // Client information
+  ip        String?
+  userAgent String? @db.Text
+
+  // Additional structured information
+  metadata Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([level, createdAt])
+  @@index([module, createdAt])
+  @@index([action])
+  @@index([userId, createdAt])
+  @@index([requestId])
+  @@index([createdAt])
+}
+
+// -------------------- USER ACTIVITY LOGS --------------------
+
+model UserActivityLog {
+  id String @id @default(cuid())
+
+  // Actor information
+  actorId   String?
+  actorRole UserRole?
+
+  // Relation to User
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  // Activity information
+  action      UserActivityAction
+  entityType  String?
+  entityId    String?
+  description String
+
+  // Before and after snapshots
+  oldValues Json?
+  newValues Json?
+
+  // Request information
+  requestId String?
+  ip        String?
+  userAgent String? @db.Text
+
+  // Additional context
+  metadata Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([actorRole, createdAt])
+  @@index([action, createdAt])
+  @@index([entityType, entityId])
+  @@index([requestId])
+  @@index([createdAt])
 }

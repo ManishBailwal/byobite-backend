@@ -9,6 +9,7 @@ import {
   Query,
   Req,
   UseGuards,
+  Delete,
 } from '@nestjs/common';
 
 import type { Request } from 'express';
@@ -73,6 +74,22 @@ export class BitesController {
   }
 
   // =====================================================
+  // HOST - DELETE OWN BITE
+  // =====================================================
+
+  @Delete('bites/:id')
+  @UseGuards(JwtAuthGuard)
+  deleteOwnBite(
+    @Param('id') id: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.bitesService.deleteOwnBite(
+      id,
+      req.user.id,
+    );
+  }
+
+  // =====================================================
   // ADMIN - BITE STATISTICS
   // =====================================================
 
@@ -92,6 +109,18 @@ export class BitesController {
   @Roles('ADMIN', 'SUPER_ADMIN')
   findAll(@Query() query: GetBitesDto) {
     return this.bitesService.findAll(query);
+  }
+
+  // =====================================================
+  // ADMIN - VIEW DELETED BITES (TRASH)
+  // Keep this BEFORE the dynamic :id route
+  // =====================================================
+
+  @Get('admin/bites/trash')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  findDeletedBites(@Query() query: GetBitesDto) {
+    return this.bitesService.findDeletedBites(query);
   }
 
   // =====================================================
@@ -197,6 +226,23 @@ export class BitesController {
       biteId,
       req.user.id,
       data.guestCount ?? 1,
+    );
+  }
+
+  // =====================================================
+  // SUPER ADMIN - DELETE BITE
+  // =====================================================
+
+  @Delete('admin/bites/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('SUPER_ADMIN')
+  deleteBite(
+    @Param('id') id: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.bitesService.deleteBite(
+      id,
+      req.user.id,
     );
   }
 }
