@@ -108,4 +108,16 @@ export class UsersService {
 
     return dashboard;
   }
+
+  // Get Bite details for the authenticated user
+async getBiteDetails(userId: string, biteId: string) {
+  const biteDetails =
+    await this.usersRepository.getBiteDetails(userId, biteId);
+
+  if (!biteDetails) {
+    throw new NotFoundException('Bite not found');
+  }
+
+  return biteDetails;
+}
 }

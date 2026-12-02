@@ -180,4 +180,116 @@ export class UsersRepository {
       hostedBites,
     };
   }
+
+    // Get Bite details for the authenticated host or confirmed guest
+  async getBiteDetails(userId: string, biteId: string) {
+    const bite = await this.prisma.bite.findUnique({
+      where: {
+        id: biteId,
+      },
+      include: {
+        host: {
+          select: {
+            id: true,
+            fullName: true,
+            email: true,
+            phone: true,
+            profileImage: true,
+            bio: true,
+          },
+        },
+      },
+    });
+
+    if (!bite) {
+      return null;
+    }
+
+    // HOST ACCESS
+    if (bite.hostId === userId) {
+      const participants = await this.prisma.booking.findMany({
+        where: {
+          biteId,
+          status: 'CONFIRMED',
+        },
+        select: {
+          id: true,
+          userId: true,
+          guestCount: true,
+          status: true,
+          createdAt: true,
+
+          user: {
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              profileImage: true,
+            },
+          },
+
+          payments: {
+            select: {
+              id: true,
+              purpose: true,
+              provider: true,
+              status: true,
+              amount: true,
+              currency: true,
+              paidAt: true,
+              createdAt: true,
+            },
+          },
+        },
+        orderBy: {
+          createdAt: 'asc',
+        },
+      });
+
+      return {
+        role: 'HOST',
+        bite,
+        participants,
+      };
+    }
+
+    // GUEST ACCESS: only the authenticated user's confirmed booking
+    const booking = await this.prisma.booking.findFirst({
+      where: {
+        biteId,
+        userId,
+        status: 'CONFIRMED',
+      },
+      select: {
+        id: true,
+        guestCount: true,
+        status: true,
+        createdAt: true,
+
+        payments: {
+          select: {
+            id: true,
+            purpose: true,
+            provider: true,
+            status: true,
+            amount: true,
+            currency: true,
+            paidAt: true,
+            createdAt: true,
+          },
+        },
+      },
+    });
+
+    if (!booking) {
+      return null;
+    }
+
+    return {
+      role: 'GUEST',
+      bite,
+      booking,
+    };
+  }
 }

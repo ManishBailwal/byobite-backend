@@ -1,6 +1,8 @@
+
 import {
   Controller,
   Get,
+  Param,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -23,6 +25,10 @@ export class UsersController {
     private readonly usersService: UsersService,
   ) {}
 
+  // =====================================================
+  // USER - DASHBOARD
+  // =====================================================
+
   @Get('me/dashboard')
   @UseGuards(JwtAuthGuard)
   getMyDashboard(
@@ -30,4 +36,20 @@ export class UsersController {
   ) {
     return this.usersService.getDashboard(req.user.id);
   }
+
+  // =====================================================
+  // USER - BITE BOOKING DETAILS
+  // =====================================================
+
+  @Get('me/bites/:biteId/details')
+@UseGuards(JwtAuthGuard)
+getBiteDetails(
+  @Param('biteId') biteId: string,
+  @Req() req: AuthenticatedRequest,
+) {
+  return this.usersService.getBiteDetails(
+    req.user.id,
+    biteId,
+  );
+}
 }
