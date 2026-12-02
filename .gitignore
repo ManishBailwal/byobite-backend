@@ -6,8 +6,8 @@
 # TypeScript build cache
 *.tsbuildinfo
 
-# Logs
-logs
+# Logs generated at runtime
+/logs/
 *.log
 npm-debug.log*
 pnpm-debug.log*
