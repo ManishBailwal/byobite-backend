@@ -3,10 +3,9 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
-  OnModuleInit,
 } from '@nestjs/common';
 
-import nodemailer, { type Transporter } from 'nodemailer';
+import { Resend } from 'resend';
 
 // ==============================
 // Booking Email Details
@@ -42,56 +41,46 @@ function escapeHtml(value: string): string {
 }
 
 // ==============================
+// Email Masking
+// ==============================
+
+function maskEmail(email: string): string {
+  const [local, domain] = email.split('@');
+
+  if (!local || !domain) {
+    return 'invalid-email';
+  }
+
+  return `${local.charAt(0)}***@${domain}`;
+}
+
+// ==============================
 // Email Service
 // ==============================
 
 @Injectable()
-export class EmailService implements OnModuleInit {
+export class EmailService {
   private readonly logger = new Logger(EmailService.name);
 
-  private transporter: Transporter;
+  private readonly resend: Resend;
+  private readonly from: string;
 
   constructor() {
-    const host = process.env.SMTP_HOST;
-    const port = Number(process.env.SMTP_PORT);
-    const user = process.env.SMTP_USER;
-    const pass = process.env.SMTP_PASS;
+    const apiKey = process.env.RESEND_API_KEY;
+    this.from = process.env.EMAIL_FROM || '';
 
-    if (!host || !port || !user || !pass) {
-      throw new Error('Email SMTP environment variables are missing');
-    }
-
-    this.transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: process.env.SMTP_SECURE === 'true',
-      auth: {
-        user,
-        pass,
-      },
-    });
-  }
-
-  // ==============================
-  // SMTP Connection Verification
-  // ==============================
-
-  async onModuleInit() {
-    try {
-      await this.transporter.verify();
-
-      this.logger.log(
-        'Email SMTP connection verified successfully',
-      );
-    } catch (error) {
+    if (!apiKey || !this.from) {
       this.logger.error(
-        'Email SMTP connection verification failed',
-        error instanceof Error ? error.stack : String(error),
+        'RESEND_API_KEY or EMAIL_FROM environment variable is missing',
       );
 
-      // Do not prevent the entire API from starting
-      // if email is temporarily unavailable.
+      throw new Error('Resend environment variables are missing');
     }
+
+    this.resend = new Resend(apiKey);
+
+    this.logger.log('Resend email service initialized successfully');
+    this.logger.log(`Email sender configured: ${this.from}`);
   }
 
   // ==============================
@@ -104,30 +93,55 @@ export class EmailService implements OnModuleInit {
     html: string;
     text?: string;
   }) {
+    const recipient = maskEmail(options.to);
+
+    this.logger.log(
+      `Preparing email | To: ${recipient} | Subject: ${options.subject}`,
+    );
+
     try {
-      const result = await this.transporter.sendMail({
-        from: {
-          name: 'BYOBite',
-          address: process.env.SMTP_FROM!,
-        },
+      this.logger.log('Sending email request to Resend...');
+
+      const { data, error } = await this.resend.emails.send({
+        from: this.from,
         to: options.to,
         subject: options.subject,
         html: options.html,
         text: options.text,
       });
 
+      // Resend API error
+      if (error) {
+        this.logger.error(
+          `Resend rejected email | To: ${recipient} | Error: ${error.message}`,
+        );
+
+        throw new Error(error.message);
+      }
+
+      // Successful API response
       this.logger.log(
-        `Email sent successfully: ${result.messageId}`,
+        `Resend accepted email | To: ${recipient} | Email ID: ${data?.id}`,
       );
 
       return {
         success: true,
-        messageId: result.messageId,
+        messageId: data?.id,
       };
     } catch (error) {
+      const errorMessage =
+        error instanceof Error
+          ? error.message
+          : String(error);
+
+      const errorStack =
+        error instanceof Error
+          ? error.stack
+          : undefined;
+
       this.logger.error(
-        'Failed to send email',
-        error instanceof Error ? error.stack : String(error),
+        `Email sending failed | To: ${recipient} | Error: ${errorMessage}`,
+        errorStack,
       );
 
       throw new InternalServerErrorException(
@@ -140,7 +154,14 @@ export class EmailService implements OnModuleInit {
   // Password Reset OTP Email
   // ==============================
 
-  async sendPasswordResetOtp(to: string, otp: string) {
+  async sendPasswordResetOtp(
+    to: string,
+    otp: string,
+  ) {
+    this.logger.log(
+      `Password reset email requested for ${maskEmail(to)}`,
+    );
+
     return this.sendEmail({
       to,
       subject: 'Your BYOBite password reset code',
@@ -161,9 +182,7 @@ If you did not request this, ignore this email.
           padding: 32px 20px;
           color: #222;
         ">
-          <h2 style="margin-bottom: 8px;">
-            Reset your BYOBite password
-          </h2>
+          <h2>Reset your BYOBite password</h2>
 
           <p>
             Use the verification code below to reset your password.
@@ -206,6 +225,10 @@ If you did not request this, ignore this email.
     details: BookingConfirmationDetails,
   ): Promise<boolean> {
     try {
+      this.logger.log(
+        `Booking confirmation requested | Booking ID: ${details.bookingId}`,
+      );
+
       const userName = escapeHtml(details.userName);
       const biteTitle = escapeHtml(details.biteTitle);
       const bookingId = escapeHtml(details.bookingId);
@@ -225,18 +248,15 @@ If you did not request this, ignore this email.
         timeStyle: 'short',
       });
 
-      const subject = `Your Bite is confirmed! | BYOBite`;
-
       await this.sendEmail({
         to: details.to,
-        subject,
+
+        subject: 'Your Bite is confirmed! | BYOBite',
 
         text: `
 Hi ${details.userName},
 
 Your booking has been confirmed!
-
-Here are your booking details:
 
 Bite: ${details.biteTitle}
 Booking ID: ${details.bookingId}
@@ -246,8 +266,6 @@ End: ${endDate}
 Location: ${details.location}
 
 We look forward to seeing you there!
-
-Bring People Together.
 
 The BYOBite Team
         `,
@@ -260,18 +278,8 @@ The BYOBite Team
             padding: 32px 20px;
             color: #222;
           ">
-
-            <!-- Brand Header -->
-
-            <div style="
-              text-align: center;
-              margin-bottom: 28px;
-            ">
-              <h1 style="
-                color: #16a36a;
-                margin-bottom: 4px;
-                font-size: 32px;
-              ">
+            <div style="text-align: center; margin-bottom: 28px;">
+              <h1 style="color: #16a36a; font-size: 32px;">
                 BYOBite
               </h1>
 
@@ -279,34 +287,19 @@ The BYOBite Team
                 font-size: 12px;
                 color: #888;
                 letter-spacing: 2px;
-                margin-top: 0;
               ">
                 BRING PEOPLE TOGETHER
               </p>
             </div>
 
-            <!-- Confirmation Message -->
-
             <div style="text-align: center;">
-              <h2 style="
-                font-size: 25px;
-                margin-bottom: 12px;
-              ">
-                Your Bite is confirmed! 🎉
-              </h2>
+              <h2>Your Bite is confirmed! 🎉</h2>
 
-              <p style="
-                color: #666;
-                line-height: 1.7;
-              ">
-                Hi ${userName},
-                your booking is confirmed!
-                Get ready to meet new people and
-                share a great experience.
+              <p style="color: #666; line-height: 1.7;">
+                Hi ${userName}, your booking is confirmed!
+                Get ready to meet new people and share a great experience.
               </p>
             </div>
-
-            <!-- Booking Details -->
 
             <div style="
               background: #f5f8f6;
@@ -314,43 +307,14 @@ The BYOBite Team
               padding: 24px;
               margin-top: 24px;
             ">
+              <h3>Your Booking Details</h3>
 
-              <h3 style="
-                margin-top: 0;
-                margin-bottom: 20px;
-              ">
-                Your Booking Details
-              </h3>
-
-              <p>
-                <strong>Bite:</strong>
-                ${biteTitle}
-              </p>
-
-              <p>
-                <strong>Booking ID:</strong>
-                ${bookingId}
-              </p>
-
-              <p>
-                <strong>Number of guests:</strong>
-                ${details.guestCount}
-              </p>
-
-              <p>
-                <strong>Start:</strong>
-                ${startDate}
-              </p>
-
-              <p>
-                <strong>End:</strong>
-                ${endDate}
-              </p>
-
-              <p>
-                <strong>Location:</strong>
-                ${location}
-              </p>
+              <p><strong>Bite:</strong> ${biteTitle}</p>
+              <p><strong>Booking ID:</strong> ${bookingId}</p>
+              <p><strong>Number of guests:</strong> ${details.guestCount}</p>
+              <p><strong>Start:</strong> ${startDate}</p>
+              <p><strong>End:</strong> ${endDate}</p>
+              <p><strong>Location:</strong> ${location}</p>
 
               <div style="
                 background: #e4f7eb;
@@ -363,10 +327,7 @@ The BYOBite Team
               ">
                 ✓ Booking Confirmed
               </div>
-
             </div>
-
-            <!-- Footer -->
 
             <div style="
               margin-top: 28px;
@@ -374,42 +335,31 @@ The BYOBite Team
               color: #666;
               line-height: 1.7;
             ">
-              <p>
-                We look forward to seeing you there!
-              </p>
+              <p>We look forward to seeing you there!</p>
 
-              <p style="
-                margin-top: 24px;
-                color: #222;
-              ">
-                <strong>The BYOBite Team</strong>
-              </p>
+              <p><strong>The BYOBite Team</strong></p>
 
-              <p style="
-                font-size: 12px;
-                color: #999;
-                margin-top: 24px;
-              ">
+              <p style="font-size: 12px; color: #999;">
                 Discover places. Meet people. Share a bite.
               </p>
             </div>
-
           </div>
         `,
       });
 
       this.logger.log(
-        `Booking confirmation email sent for booking ${details.bookingId}`,
+        `Booking confirmation email processed | Booking ID: ${details.bookingId}`,
       );
 
       return true;
     } catch (error) {
       this.logger.error(
-        `Booking confirmation email failed for booking ${details.bookingId}`,
-        error instanceof Error ? error.stack : String(error),
+        `Booking confirmation failed | Booking ID: ${details.bookingId}`,
+        error instanceof Error
+          ? error.stack
+          : String(error),
       );
 
-      // Email failure must never invalidate a successful booking.
       return false;
     }
   }
