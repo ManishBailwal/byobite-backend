@@ -8,12 +8,14 @@ import { PaymentsRepository } from './payments.repository.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { BitesModule } from '../bites/bites.module.js';
 import { UserActivityLogsModule } from '../logs/user-activity-logs/user-activity-logs.module.js';
+import { EmailModule } from '../email/email.module.js';
 
 @Module({
   imports: [
     PrismaModule,
     BitesModule,
     UserActivityLogsModule,
+    EmailModule,
   ],
   controllers: [
     PaymentsController,

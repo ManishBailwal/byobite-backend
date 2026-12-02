@@ -212,22 +212,27 @@ export class BitesController {
   }
 
   // =====================================================
-  // USER - BOOK A BITE
-  // =====================================================
+// USER - BOOK A BITE
+// =====================================================
 
-  @Post('bites/:id/bookings')
-  @UseGuards(JwtAuthGuard)
-  createBooking(
-    @Req() req: AuthenticatedRequest,
-    @Param('id') biteId: string,
-    @Body() data: CreateBookingDto,
-  ) {
-    return this.bitesService.createBooking(
-      biteId,
-      req.user.id,
-      data.guestCount ?? 1,
-    );
-  }
+@Post('bites/:id/bookings')
+@UseGuards(JwtAuthGuard)
+createBooking(
+  @Req() req: AuthenticatedRequest,
+  @Param('id') biteId: string,
+  @Body() data: CreateBookingDto,
+) {
+  console.log('🔥 BOOKING CONTROLLER HIT');
+  console.log('Bite ID:', biteId);
+  console.log('User ID:', req.user.id);
+  console.log('Guest Count:', data.guestCount ?? 1);
+
+  return this.bitesService.createBooking(
+    biteId,
+    req.user.id,
+    data.guestCount ?? 1,
+  );
+}
 
   // =====================================================
   // SUPER ADMIN - DELETE BITE

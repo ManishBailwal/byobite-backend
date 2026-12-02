@@ -16,7 +16,7 @@ import {
 import { PaymentsRepository } from './payments.repository.js';
 import { UserActivityLogsService } from '../logs/user-activity-logs/user-activity-logs.service.js';
 import type { UserRole } from '../generated/prisma/client.js';
-
+import { EmailService } from '../email/email.service.js';
 
 interface RazorpayVerificationPayload {
   razorpay_payment_id: string;
@@ -35,6 +35,7 @@ export class PaymentsService {
   constructor(
     private readonly paymentsRepository: PaymentsRepository,
     private readonly userActivityLogsService: UserActivityLogsService,
+    private readonly emailService: EmailService,
   ) {
     this.keyId = process.env.RAZORPAY_KEY_ID ?? '';
     this.keySecret = process.env.RAZORPAY_KEY_SECRET ?? '';
@@ -49,6 +50,64 @@ export class PaymentsService {
       key_id: this.keyId,
       key_secret: this.keySecret,
     });
+  }
+
+  // =====================================================
+  // SEND BOOKING CONFIRMATION EMAIL
+  // =====================================================
+
+  private async sendBookingConfirmationEmail(booking: {
+    id: string;
+    guestCount: number;
+    bite: {
+      title: string;
+      startDate: Date;
+      endDate: Date | null;
+      city: string | null;
+      venueName: string | null;
+    };
+    user: {
+      fullName: string | null;
+      email: string | null;
+    };
+  }): Promise<void> {
+    if (!booking.user.email) {
+      this.logger.warn(
+        `Booking confirmation skipped: no email for booking ${booking.id}`,
+      );
+      return;
+    }
+
+    try {
+      const sent = await this.emailService.sendBookingConfirmation({
+        to: booking.user.email,
+        userName: booking.user.fullName ?? 'there',
+        biteTitle: booking.bite.title,
+        bookingId: booking.id,
+        guestCount: booking.guestCount,
+        startDate: booking.bite.startDate,
+     endDate: booking.bite.endDate ?? booking.bite.startDate,
+        location:
+          [booking.bite.venueName, booking.bite.city]
+            .filter(Boolean)
+            .join(', ') || 'Location to be announced',
+      });
+
+      if (sent) {
+        this.logger.log(
+          `Booking confirmation email sent for booking ${booking.id}`,
+        );
+      } else {
+        this.logger.warn(
+          `Booking confirmation email failed for booking ${booking.id}`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `Booking confirmation email error for booking ${booking.id}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 
   // =====================================================
@@ -90,7 +149,6 @@ export class PaymentsService {
   // CREATE RAZORPAY ORDER
   // =====================================================
 
-
   async createOrder(
     biteId: string,
     userId: string,
@@ -128,6 +186,9 @@ export class PaymentsService {
           status: 'CONFIRMED',
         },
       );
+
+      // Send confirmation after the booking has been committed.
+      await this.sendBookingConfirmationEmail(result.booking);
 
       return {
         success: true,
@@ -282,7 +343,6 @@ export class PaymentsService {
 
     // Idempotency: do not create another booking
     // for an already completed payment.
-
     if (payment.status === 'SUCCESS') {
       if (payment.gatewayPaymentId !== paymentId) {
         throw new ConflictException(
@@ -304,7 +364,6 @@ export class PaymentsService {
     }
 
     // Verify Razorpay signature.
-
     if (
       !this.verifySignature(
         orderId,
@@ -318,7 +377,6 @@ export class PaymentsService {
     }
 
     // Verify the payment directly with Razorpay.
-
     let gatewayPayment;
 
     try {
@@ -337,7 +395,6 @@ export class PaymentsService {
 
     // Confirm that the payment belongs to this order
     // and matches the expected amount and currency.
-
     if (
       gatewayPayment.order_id !== orderId ||
       gatewayPayment.amount !== payment.amount ||
@@ -362,8 +419,6 @@ export class PaymentsService {
 
     // Complete payment and create booking atomically.
     // Repository handles the database transaction.
-
-
     const result =
       await this.paymentsRepository.completePayment({
         paymentId: payment.id,
@@ -371,9 +426,11 @@ export class PaymentsService {
         gatewaySignature: signature,
       });
 
-    const biteTitle = payment.bite?.title ?? `Bite ${payment.biteId}`;
+    const biteTitle =
+      payment.bite?.title ?? `Bite ${payment.biteId}`;
 
-    // Create activity log only for a newly confirmed booking.
+    // Create activity log and send email only for a newly
+    // confirmed booking. Verification retries won't resend it.
     if (!result.alreadyCompleted && result.booking) {
       await this.userActivityLogsService.logCreate(
         userId,
@@ -394,6 +451,9 @@ export class PaymentsService {
           gatewayPaymentId: result.payment.gatewayPaymentId,
         },
       );
+
+      // Send confirmation only for a newly confirmed booking.
+      await this.sendBookingConfirmationEmail(result.booking);
     }
 
     return {
@@ -412,7 +472,6 @@ export class PaymentsService {
         gatewayPaymentId: result.payment.gatewayPaymentId,
       },
     };
-
   }
 
   // =====================================================
@@ -451,7 +510,6 @@ export class PaymentsService {
 
     // Never trust the frontend failure callback alone.
     // Check actual payment status with Razorpay.
-
     let attempts;
 
     try {
@@ -489,6 +547,4 @@ export class PaymentsService {
       status: failed.status,
     };
   }
-
-
 }

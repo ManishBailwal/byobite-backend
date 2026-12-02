@@ -290,65 +290,92 @@ async findDeletedBites(query: GetBitesDto) {
   // USER - BOOK A BITE
   // =====================================================
 
-  async createBooking(
-    biteId: string,
-    userId: string,
-    guestCount: number,
-  ) {
-    if (!Number.isInteger(guestCount) || guestCount < 1) {
-      throw new BadRequestException(
-        'Guest count must be at least 1',
-      );
-    }
-
-    const user = await this.bitesRepository.findHost(userId);
-
-    if (!user || !user.isActive || user.role !== 'USER') {
-      throw new BadRequestException(
-        'Only active user accounts can book a Bite',
-      );
-    }
-
-    const booking = await this.bitesRepository.createBooking(
-      biteId,
-      userId,
-      guestCount,
+async createBooking(
+  biteId: string,
+  userId: string,
+  guestCount: number,
+) {
+  if (!Number.isInteger(guestCount) || guestCount < 1) {
+    throw new BadRequestException(
+      'Guest count must be at least 1',
     );
+  }
 
-    // Send confirmation email only after successful booking.
-    if (booking.user.email) {
-      const location = [
-        booking.bite.venueName,
-        booking.bite.city,
-      ]
-        .filter(Boolean)
-        .join(', ');
+  this.logger.log(
+    `Starting booking | Bite ID: ${biteId} | User ID: ${userId}`,
+  );
 
-      const emailSent =
-        await this.emailService.sendBookingConfirmation({
-          to: booking.user.email,
-          userName: booking.user.fullName,
-          biteTitle: booking.bite.title,
-          bookingId: booking.id,
-          guestCount: booking.guestCount,
-          startDate: booking.bite.startDate,
-          endDate: booking.bite.endDate,
-          location: location || 'Location to be confirmed',
-        });
+  const user = await this.bitesRepository.findHost(userId);
 
-      if (!emailSent) {
-        this.logger.warn(
-          `Booking ${booking.id} confirmed, but confirmation email could not be sent.`,
-        );
-      }
-    } else {
-      this.logger.warn(
-        `Booking ${booking.id} confirmed, but the user has no email address.`,
-      );
-    }
+  if (!user || !user.isActive || user.role !== 'USER') {
+    throw new BadRequestException(
+      'Only active user accounts can book a Bite',
+    );
+  }
+
+  // Create booking in database
+  const booking = await this.bitesRepository.createBooking(
+    biteId,
+    userId,
+    guestCount,
+  );
+
+  this.logger.log(
+    `BOOKING CREATED SUCCESSFULLY | Booking ID: ${booking.id}`,
+  );
+
+  // Log recipient details
+  if (!booking.user.email) {
+    this.logger.warn(
+      `BOOKING EMAIL SKIPPED | Booking ID: ${booking.id} | Reason: User email is missing`,
+    );
 
     return booking;
   }
+
+  this.logger.log(
+    `BOOKING EMAIL TRIGGERED | Booking ID: ${booking.id} | Recipient: ${booking.user.email}`,
+  );
+
+  const location = [
+    booking.bite.venueName,
+    booking.bite.city,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  try {
+    const emailSent =
+      await this.emailService.sendBookingConfirmation({
+        to: booking.user.email,
+        userName: booking.user.fullName,
+        biteTitle: booking.bite.title,
+        bookingId: booking.id,
+        guestCount: booking.guestCount,
+        startDate: booking.bite.startDate,
+        endDate: booking.bite.endDate,
+        location: location || 'Location to be confirmed',
+      });
+
+    if (emailSent) {
+      this.logger.log(
+        `BOOKING EMAIL SUCCESS | Booking ID: ${booking.id} | Recipient: ${booking.user.email}`,
+      );
+    } else {
+      this.logger.error(
+        `BOOKING EMAIL FAILED | Booking ID: ${booking.id} | Recipient: ${booking.user.email}`,
+      );
+    }
+  } catch (error) {
+    this.logger.error(
+      `BOOKING EMAIL ERROR | Booking ID: ${booking.id} | Error: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+
+  return booking;
+}
 
   // =====================================================
   // HOST - DELETE OWN BITE

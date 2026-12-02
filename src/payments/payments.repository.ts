@@ -604,189 +604,227 @@ export class PaymentsRepository {
   // COMPLETE PAYMENT AND CREATE BOOKING
   // =====================================================
 
-  async completePayment(input: {
-    paymentId: string;
-    gatewayPaymentId: string;
-    gatewaySignature: string;
-  }) {
-    return this.prisma.$transaction(
-      async (tx) => {
-        const payment = await tx.payment.findUnique({
-          where: { id: input.paymentId },
-          include: {
-            booking: true,
-            joinRequest: {
-              include: {
-                reservation: true,
+  
+async completePayment(input: {
+  paymentId: string;
+  gatewayPaymentId: string;
+  gatewaySignature: string;
+}) {
+  return this.prisma.$transaction(
+    async (tx) => {
+      const payment = await tx.payment.findUnique({
+        where: { id: input.paymentId },
+        include: {
+          booking: {
+            include: {
+              bite: {
+                select: {
+                  id: true,
+                  title: true,
+                  startDate: true,
+                  endDate: true,
+                  city: true,
+                  venueName: true,
+                },
+              },
+              user: {
+                select: {
+                  id: true,
+                  fullName: true,
+                  email: true,
+                },
               },
             },
           },
-        });
-
-        if (!payment) {
-          throw new NotFoundException('Payment not found');
-        }
-
-        // Prevent duplicate booking creation.
-        if (payment.status === PaymentStatus.SUCCESS) {
-          if (
-            payment.gatewayPaymentId !==
-            input.gatewayPaymentId
-          ) {
-            throw new ConflictException(
-              'Payment has already been completed',
-            );
-          }
-
-          return {
-            payment,
-            booking: payment.booking,
-             alreadyCompleted: true,
-          };
-        }
-
-        if (payment.status !== PaymentStatus.PENDING) {
-          throw new ConflictException(
-            'Payment is no longer pending',
-          );
-        }
-
-        if (!payment.joinRequest) {
-          throw new BadRequestException(
-            'Associated join request not found',
-          );
-        }
-
-        const joinRequest = payment.joinRequest;
-        const reservation = joinRequest.reservation;
-
-        if (joinRequest.status !== JoinRequestStatus.PENDING) {
-          throw new ConflictException(
-            'This join request is no longer pending',
-          );
-        }
-
-        if (
-          !reservation ||
-          reservation.status !==
-          CapacityReservationStatus.ACTIVE ||
-          reservation.expiresAt <= new Date()
-        ) {
-          throw new ConflictException(
-            'Capacity reservation expired. Payment requires reconciliation.',
-          );
-        }
-
-        if (!payment.biteId) {
-          throw new BadRequestException(
-            'Payment is not associated with a Bite',
-          );
-        }
-
-        const bite = await tx.bite.findUnique({
-          where: { id: payment.biteId },
-        });
-
-        if (
-          !bite ||
-          !bite.isPublic ||
-          bite.status !== BiteStatus.PUBLISHED ||
-          bite.startDate <= new Date()
-        ) {
-          throw new ConflictException(
-            'This Bite is no longer available. Payment requires reconciliation.',
-          );
-        }
-
-        // Recheck confirmed capacity.
-        const bookingAggregate = await tx.booking.aggregate({
-          where: {
-            biteId: bite.id,
-            status: BookingStatus.CONFIRMED,
-          },
-          _sum: {
-            guestCount: true,
-          },
-        });
-
-        const bookedGuests =
-          bookingAggregate._sum.guestCount ?? 0;
-
-        if (
-          bookedGuests + reservation.guestCount >
-          bite.maxParticipants
-        ) {
-          throw new ConflictException(
-            'Bite capacity has been reached. Payment requires reconciliation.',
-          );
-        }
-
-        // Create booking.
-        const booking = await tx.booking.create({
-          data: {
-            biteId: bite.id,
-            userId: payment.userId,
-            joinRequestId: joinRequest.id,
-            guestCount: reservation.guestCount,
-            status: BookingStatus.CONFIRMED,
-          },
-        });
-
-        // Approve join request.
-        await tx.joinRequest.update({
-          where: { id: joinRequest.id },
-          data: {
-            status: JoinRequestStatus.APPROVED,
-          },
-        });
-
-        // Convert reserved capacity into confirmed capacity.
-        await tx.capacityReservation.update({
-          where: {
-            joinRequestId: joinRequest.id,
-          },
-          data: {
-            status: CapacityReservationStatus.CONVERTED,
-          },
-        });
-
-        // Mark payment successful.
-        const updatedPayment = await tx.payment.update({
-          where: { id: payment.id },
-          data: {
-            bookingId: booking.id,
-            gatewayPaymentId: input.gatewayPaymentId,
-            gatewaySignature: input.gatewaySignature,
-            status: PaymentStatus.SUCCESS,
-            paidAt: new Date(),
-          },
-        });
-
-        // Mark Bite full if capacity is reached.
-        if (
-          bookedGuests + reservation.guestCount >=
-          bite.maxParticipants
-        ) {
-          await tx.bite.update({
-            where: { id: bite.id },
-            data: {
-              status: BiteStatus.FULL,
+          joinRequest: {
+            include: {
+              reservation: true,
             },
-          });
+          },
+        },
+      });
+
+      if (!payment) {
+        throw new NotFoundException('Payment not found');
+      }
+
+      // Prevent duplicate booking creation.
+      if (payment.status === PaymentStatus.SUCCESS) {
+        if (
+          payment.gatewayPaymentId !== input.gatewayPaymentId
+        ) {
+          throw new ConflictException(
+            'Payment has already been completed',
+          );
         }
 
         return {
-          payment: updatedPayment,
-          booking,
-            alreadyCompleted: false,
+          payment,
+          booking: payment.booking,
+          alreadyCompleted: true,
         };
-      },
-      {
-        isolationLevel:
-          Prisma.TransactionIsolationLevel.Serializable,
-      },
-    );
-  }
+      }
+
+      if (payment.status !== PaymentStatus.PENDING) {
+        throw new ConflictException(
+          'Payment is no longer pending',
+        );
+      }
+
+      if (!payment.joinRequest) {
+        throw new BadRequestException(
+          'Associated join request not found',
+        );
+      }
+
+      const joinRequest = payment.joinRequest;
+      const reservation = joinRequest.reservation;
+
+      if (joinRequest.status !== JoinRequestStatus.PENDING) {
+        throw new ConflictException(
+          'This join request is no longer pending',
+        );
+      }
+
+      if (
+        !reservation ||
+        reservation.status !== CapacityReservationStatus.ACTIVE ||
+        reservation.expiresAt <= new Date()
+      ) {
+        throw new ConflictException(
+          'Capacity reservation expired. Payment requires reconciliation.',
+        );
+      }
+
+      if (!payment.biteId) {
+        throw new BadRequestException(
+          'Payment is not associated with a Bite',
+        );
+      }
+
+      const bite = await tx.bite.findUnique({
+        where: { id: payment.biteId },
+      });
+
+      if (
+        !bite ||
+        !bite.isPublic ||
+        bite.status !== BiteStatus.PUBLISHED ||
+        bite.startDate <= new Date()
+      ) {
+        throw new ConflictException(
+          'This Bite is no longer available. Payment requires reconciliation.',
+        );
+      }
+
+      // Recheck confirmed capacity.
+      const bookingAggregate = await tx.booking.aggregate({
+        where: {
+          biteId: bite.id,
+          status: BookingStatus.CONFIRMED,
+        },
+        _sum: {
+          guestCount: true,
+        },
+      });
+
+      const bookedGuests =
+        bookingAggregate._sum.guestCount ?? 0;
+
+      if (
+        bookedGuests + reservation.guestCount >
+        bite.maxParticipants
+      ) {
+        throw new ConflictException(
+          'Bite capacity has been reached. Payment requires reconciliation.',
+        );
+      }
+
+      // Create booking with Bite and User relations.
+      const booking = await tx.booking.create({
+        data: {
+          biteId: bite.id,
+          userId: payment.userId,
+          joinRequestId: joinRequest.id,
+          guestCount: reservation.guestCount,
+          status: BookingStatus.CONFIRMED,
+        },
+        include: {
+          bite: {
+            select: {
+              id: true,
+              title: true,
+              startDate: true,
+              endDate: true,
+              city: true,
+              venueName: true,
+            },
+          },
+          user: {
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+            },
+          },
+        },
+      });
+
+      // Approve join request.
+      await tx.joinRequest.update({
+        where: { id: joinRequest.id },
+        data: {
+          status: JoinRequestStatus.APPROVED,
+        },
+      });
+
+      // Convert reserved capacity into confirmed capacity.
+      await tx.capacityReservation.update({
+        where: {
+          joinRequestId: joinRequest.id,
+        },
+        data: {
+          status: CapacityReservationStatus.CONVERTED,
+        },
+      });
+
+      // Mark payment successful.
+      const updatedPayment = await tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          bookingId: booking.id,
+          gatewayPaymentId: input.gatewayPaymentId,
+          gatewaySignature: input.gatewaySignature,
+          status: PaymentStatus.SUCCESS,
+          paidAt: new Date(),
+        },
+      });
+
+      // Mark Bite full if capacity is reached.
+      if (
+        bookedGuests + reservation.guestCount >=
+        bite.maxParticipants
+      ) {
+        await tx.bite.update({
+          where: { id: bite.id },
+          data: {
+            status: BiteStatus.FULL,
+          },
+        });
+      }
+
+      return {
+        payment: updatedPayment,
+        booking,
+        alreadyCompleted: false,
+      };
+    },
+    {
+      isolationLevel:
+        Prisma.TransactionIsolationLevel.Serializable,
+    },
+  );
+}
 
   async getBitePricing(biteId: string) {
     const bite = await this.prisma.bite.findUnique({
