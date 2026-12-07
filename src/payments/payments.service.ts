@@ -26,34 +26,66 @@ interface RazorpayVerificationPayload {
 
 @Injectable()
 export class PaymentsService {
-  private readonly logger = new Logger(PaymentsService.name);
-  private readonly razorpay: Razorpay;
+ private readonly logger = new Logger(PaymentsService.name);
 
-  private readonly keyId: string;
-  private readonly keySecret: string;
+private readonly testRazorpay: Razorpay;
+private readonly liveRazorpay: Razorpay;
+
+private readonly testKeyId: string;
+private readonly testKeySecret: string;
+
+private readonly liveKeyId: string;
+private readonly liveKeySecret: string;
 
   constructor(
     private readonly paymentsRepository: PaymentsRepository,
     private readonly userActivityLogsService: UserActivityLogsService,
     private readonly emailService: EmailService,
   ) {
-    this.keyId = process.env.RAZORPAY_KEY_ID ?? '';
-    this.keySecret = process.env.RAZORPAY_KEY_SECRET ?? '';
+    // Test credentials
+this.testKeyId = process.env.RAZORPAY_KEY_ID ?? '';
+this.testKeySecret = process.env.RAZORPAY_KEY_SECRET ?? '';
 
-    if (!this.keyId || !this.keySecret) {
-      throw new Error(
-        'RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be configured',
-      );
-    }
+// Live credentials
+this.liveKeyId = process.env.RAZORPAY_LIVE_KEY_ID ?? '';
+this.liveKeySecret = process.env.RAZORPAY_LIVE_KEY_SECRET ?? '';
 
-    this.razorpay = new Razorpay({
-      key_id: this.keyId,
-      key_secret: this.keySecret,
-    });
+if (
+  !this.testKeyId ||
+  !this.testKeySecret ||
+  !this.liveKeyId ||
+  !this.liveKeySecret
+) {
+  throw new Error(
+    'Both Razorpay Test and Live credentials must be configured',
+  );
+}
+
+// Initialize Test Razorpay client
+this.testRazorpay = new Razorpay({
+  key_id: this.testKeyId,
+  key_secret: this.testKeySecret,
+});
+
+// Initialize Live Razorpay client
+this.liveRazorpay = new Razorpay({
+  key_id: this.liveKeyId,
+  key_secret: this.liveKeySecret,
+});
+
   }
 
-  // =====================================================
-  // SEND BOOKING CONFIRMATION EMAIL
+private getRazorpayClient(isTestAccount: boolean): Razorpay {
+  return isTestAccount ? this.testRazorpay : this.liveRazorpay;
+}
+
+private getRazorpayKeyId(isTestAccount: boolean): string {
+  return isTestAccount ? this.testKeyId : this.liveKeyId;
+}
+
+private getRazorpayKeySecret(isTestAccount: boolean): string {
+  return isTestAccount ? this.testKeySecret : this.liveKeySecret;
+}
   // =====================================================
 
   private async sendBookingConfirmationEmail(booking: {
@@ -215,7 +247,12 @@ export class PaymentsService {
       );
 
     try {
-      const order = await this.razorpay.orders.create({
+      const isTestAccount = pending.user.isTestAccount;
+
+const razorpay = this.getRazorpayClient(isTestAccount);
+const keyId = this.getRazorpayKeyId(isTestAccount);
+
+const order = await razorpay.orders.create({
         amount: pending.payment.amount,
         currency: pending.payment.currency,
         receipt: pending.payment.id,
@@ -249,7 +286,7 @@ export class PaymentsService {
         bite: pending.bite,
         guestCount: pending.guestCount,
         reservationExpiresAt: pending.reservationExpiresAt,
-        keyId: this.keyId,
+       keyId,
       };
     } catch (error) {
       this.logGatewayError(
@@ -277,12 +314,12 @@ export class PaymentsService {
   // =====================================================
   // VERIFY RAZORPAY SIGNATURE
   // =====================================================
-
-  private verifySignature(
-    orderId: string,
-    paymentId: string,
-    signature: string,
-  ): boolean {
+private verifySignature(
+  orderId: string,
+  paymentId: string,
+  signature: string,
+  isTestAccount: boolean,
+): boolean {
     if (
       typeof signature !== 'string' ||
       !/^[a-f0-9]{64}$/i.test(signature)
@@ -290,10 +327,10 @@ export class PaymentsService {
       return false;
     }
 
-    const expectedSignature = createHmac(
-      'sha256',
-      this.keySecret,
-    )
+  const expectedSignature = createHmac(
+  'sha256',
+  this.getRazorpayKeySecret(isTestAccount),
+)
       .update(`${orderId}|${paymentId}`)
       .digest();
 
@@ -341,6 +378,10 @@ export class PaymentsService {
         userId,
       );
 
+      const isTestAccount = payment.user.isTestAccount;
+
+const razorpay = this.getRazorpayClient(isTestAccount);
+
     // Idempotency: do not create another booking
     // for an already completed payment.
     if (payment.status === 'SUCCESS') {
@@ -363,25 +404,27 @@ export class PaymentsService {
       );
     }
 
-    // Verify Razorpay signature.
-    if (
-      !this.verifySignature(
-        orderId,
-        paymentId,
-        signature,
-      )
-    ) {
-      throw new BadRequestException(
-        'Invalid Razorpay payment signature',
-      );
-    }
+    
+ // Verify Razorpay signature.
+if (
+  !this.verifySignature(
+    orderId,
+    paymentId,
+    signature,
+    isTestAccount,
+  )
+) {
+  throw new BadRequestException(
+    'Invalid Razorpay payment signature',
+  );
+}
 
     // Verify the payment directly with Razorpay.
     let gatewayPayment;
 
     try {
       gatewayPayment =
-        await this.razorpay.payments.fetch(paymentId);
+        await razorpay.payments.fetch(paymentId);
     } catch (error) {
       this.logGatewayError(
         'Unable to fetch Razorpay payment',
@@ -494,6 +537,10 @@ export class PaymentsService {
         userId,
       );
 
+      const razorpay = this.getRazorpayClient(
+  payment.user.isTestAccount,
+);
+
     if (payment.status === 'SUCCESS') {
       throw new ConflictException(
         'This payment has already been completed',
@@ -514,7 +561,7 @@ export class PaymentsService {
 
     try {
       attempts =
-        await this.razorpay.orders.fetchPayments(orderId);
+       await razorpay.orders.fetchPayments(orderId);
     } catch (error) {
       this.logGatewayError(
         'Unable to fetch Razorpay order payments',

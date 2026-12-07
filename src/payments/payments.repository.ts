@@ -55,6 +55,7 @@ export class PaymentsRepository {
             phone: true,
             role: true,
             isActive: true,
+              isTestAccount: true, 
           },
         });
 
